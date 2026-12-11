@@ -121,6 +121,7 @@ def register(ctx) -> None:
         **common,
     )
     ctx.register_hook("pre_llm_call", lambda **kw: delivery.on_pre_llm_call(ctx=ctx, **kw))
+    ctx.register_hook("pre_api_request", lambda **kw: delivery.on_pre_api_request(ctx=ctx, **kw))
     try:
         skills_dir = Path(__file__).parent / "skills"
         if skills_dir.is_dir():

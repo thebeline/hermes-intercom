@@ -86,6 +86,6 @@ def _emulate_profile_scoped_host_dispatch():
                 reset_hermes_home_override(token)
         return dispatch
     with pytest.MonkeyPatch.context() as scope_patch:
-        for name in ("tool_session_list", "tool_session_send", "on_pre_llm_call"):
+        for name in ("tool_session_list", "tool_session_send", "on_pre_llm_call", "on_pre_api_request"):
             scope_patch.setattr(delivery, name, scoped(getattr(delivery, name)))
         yield

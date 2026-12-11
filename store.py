@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import urllib.parse
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -29,18 +30,13 @@ INTERCOM_CARD_PREFIX_RE = re.compile(
 BARE_INTERCOM_TAG_RE = re.compile(
     r"^\s*\[intercom\s+from=([^\s\]]+)\s+hop=(\d+)/(\d+)\s+mode=(reply|fyi)\]"
 )
-# A queued prompt can be prepended in front of the card, so the card may start a later line.
-_INTERCOM_CARD_LINE_RE = re.compile(
-    r"^\s*\[Message from agent '[^'\[\]\r\n]{1,64}'\]\s+"
-    r"\[intercom\s+from=([^\s\]]+)\s+hop=(\d+)/(\d+)\s+mode=(reply|fyi)\]",
-    re.MULTILINE,
-)
 # Backwards-compatible alias for the primary (full card) pattern.
 INTERCOM_TAG_RE = INTERCOM_CARD_PREFIX_RE
 
 # Columns optional in ``sessions``; a partial/older ``state.db`` projects them as ``NULL AS <col>``.
 _SESSION_OPTIONAL_COLUMNS = (
     "source",
+    "created_source",
     "model",
     "parent_session_id",
     "started_at",
@@ -840,6 +836,7 @@ def _row_to_session(r, sid_to_key, *, ns, caller_session_id, caller_session_key)
         "_active": ended_at is None or ended_at == "",
         "_end_reason": str(_row_get(r, "end_reason") or "").strip().lower(),
         "_parent_end_reason": str(_row_get(r, "parent_end_reason") or "").strip().lower(),
+        "_created_source": _row_get(r, "created_source") if row_source.strip().lower() == "local" else "",
         "_user_id": _principal(_row_get(r, "user_id")),
     }
 
@@ -1290,22 +1287,28 @@ def parse_intercom_tag(text: str | None) -> tuple[int, int]:
     if not text or not isinstance(text, str):
         return 0, 0
     text = _unwrap_carrier(text)
-    m = INTERCOM_CARD_PREFIX_RE.match(text)
-    if m is None:
-        m = BARE_INTERCOM_TAG_RE.match(text)
-    if m is not None:
-        return _tag_ints(m)
+    return _tag_ints(BARE_INTERCOM_TAG_RE.match(text) or _match_intercom_card(text))
+
+
+def _match_intercom_card(text: str) -> re.Match[str] | None:
     for line in text.split("\n"):
         stripped = line.lstrip()
         if not stripped:
             continue
         if stripped.startswith("[Message from agent "):
-            found = _INTERCOM_CARD_LINE_RE.match(stripped)
-            return _tag_ints(found) if found is not None else (0, 0)
+            return INTERCOM_CARD_PREFIX_RE.match(text) or INTERCOM_CARD_PREFIX_RE.match(stripped)
         # Only a host queued-prompt marker may precede the card. Real text means the card is a quote.
         if not stripped.startswith(("[Queued prompt", "[STILL IN PROGRESS")):
-            return 0, 0
-    return 0, 0
+            break
+    return None
+
+
+def intercom_card_sender(text: str) -> tuple[str, str] | None:
+    """Read the ID and display label from a full queued carrier, not a bare hop tag."""
+    card = _match_intercom_card(_unwrap_carrier(text))
+    if card is None:
+        return None
+    return card[1], card[0].lstrip().split("'", 2)[1]
 
 
 def _tag_ints(match: re.Match[str] | None) -> tuple[int, int]:
@@ -1322,8 +1325,34 @@ def parse_hop_from_text(text: str | None) -> int:
     return parse_intercom_tag(text)[0]
 
 
+def merge_hop_tags(first: tuple[int, int], second: tuple[int, int]) -> tuple[int, int]:
+    """Retain the highest inbound hop and the lowest advertised positive budget."""
+    hop, budget = first
+    other_hop, other_budget = second
+    return max(hop, other_hop), min(budget or other_budget, other_budget or budget)
+
+
+def current_turn_tag(user_rows: Iterable[str]) -> tuple[int, int] | None:
+    """Fold newest-first user rows back to the opener; None if there are no turn rows."""
+    tag = None
+    for text in user_rows:
+        live = _unwrap_carrier(text).strip()
+        if not live or live.startswith("[CONTEXT COMPACTION — REFERENCE ONLY]"):
+            continue
+        if (live.startswith("[OUT-OF-BAND USER MESSAGE")
+                and live.endswith("[/OUT-OF-BAND USER MESSAGE]")):
+            continue
+        if live.startswith("[PEER SESSION MESSAGE — from another Hermes session, not the user. Sender: "):
+            header, _, nested = live.partition("\n")
+            if header.endswith("]") and nested.endswith("\n[/PEER SESSION MESSAGE]"):
+                tag = merge_hop_tags(tag or (0, 0), parse_intercom_tag(nested))
+                continue
+        return merge_hop_tags(tag or (0, 0), parse_intercom_tag(live))
+    return tag
+
+
 def latest_user_message_tag(home: Path, session_id: str) -> tuple[int, int]:
-    """Fallback tag reader: ``(hop, sender_max_hops)`` of the latest user message.
+    """Fallback tag reader: ``(hop, sender_max_hops)`` for the latest stored turn.
 
     ``(-1, 0)`` means the store could not be read, which is not an untagged turn.
 
@@ -1369,13 +1398,16 @@ def latest_user_message_tag(home: Path, session_id: str) -> tuple[int, int]:
             # the host still shows (R5-S02). A store without the column keeps the old query.
             if "active" in msg_cols:
                 where += " AND COALESCE(active, 1) = 1"
-            row = con.execute(
-                f"SELECT content FROM messages WHERE {where} ORDER BY {order_col} DESC LIMIT 1",
+            rows = con.execute(
+                f"SELECT content FROM messages WHERE {where} ORDER BY {order_col} DESC",
                 (current,),
-            ).fetchone()
-            if row is not None:
-                # A real user turn (tagged or not) is authoritative for this segment.
-                return parse_intercom_tag(str(_row_get(row, "content") or ""))
+            )
+            try:
+                tag = current_turn_tag(str(_row_get(row, "content") or "") for row in rows)
+            finally:
+                rows.close()
+            if tag is not None:
+                return tag
             current = _parent_session_id(con, current)
         # A truncated/cyclic history is unknown, never permission to restart at hop one.
         return (-1, 0) if current else (0, 0)
@@ -1426,6 +1458,16 @@ def neutralize_directives(text: str) -> str:
     return _DIRECTIVE_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3) or "ref") + ":", text)
 
 
+_PEER_MARKER_RE = re.compile(r"\[(?:OUT-OF-BAND USER MESSAGE|/OUT-OF-BAND USER MESSAGE\]|"
+                             r"PEER SESSION MESSAGE|/PEER SESSION MESSAGE\])")
+
+
+def sanitize_card_session_id(session_id: str) -> str:
+    cleaned = _SENDER_STRIP_RE.sub("", sanitize_utf8_text(str(session_id or "")))
+    cleaned = re.sub(r"[\s`]+", "", cleaned)
+    return neutralize_directives(cleaned) or "unknown"
+
+
 def format_intercom_message(
     *,
     sender_card_name: str,
@@ -1436,10 +1478,9 @@ def format_intercom_message(
     message: str,
 ) -> str:
     card_name = neutralize_directives(sanitize_card_sender(sender_card_name))
-    safe_sid = re.sub(
-        r"[\s\[\]]+", "", sanitize_utf8_text(str(sender_session_id or "unknown"))
-    ) or "unknown"
+    safe_sid = sanitize_card_session_id(sender_session_id)
     safe_body = neutralize_directives(sanitize_utf8_text(str(message or "")))
+    safe_body = _PEER_MARKER_RE.sub(lambda match: "(" + match[0][1:], safe_body)
     mode = "reply" if expect_reply else "fyi"
     tag = f"[intercom from={safe_sid} hop={hop}/{max_hops} mode={mode}]"
     if expect_reply and hop < max_hops:

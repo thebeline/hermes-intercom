@@ -53,7 +53,7 @@ SESSION_SEND_SCHEMA: dict = {
         "Send a message to another Hermes session in the same profile (by session_id, prefix, session_key, "
         "or unique title substring). Uses only the public ctx.inject_message API. "
         "Returns scheduled when the host accepts scheduling, not proof of execution or durable "
-        "delivery. Refuses CLI/unknown sender surfaces and unverified routes. It does not mount "
+        "delivery. Both sender and receiver surfaces must be allowed; unverified routes are also refused. It does not mount "
         "dormant targets or bypass an injection refusal. Shows an attributed native notice in "
         "Hermes Desktop and enforces hop, duplicate and rate guards. When the profile stores "
         "more than one sessions.user_id, a target for a different or unknown user returns "
@@ -69,6 +69,15 @@ SESSION_SEND_SCHEMA: dict = {
             "message": {
                 "type": "string",
                 "description": "Message body to deliver to the target session.",
+            },
+            "delivery": {
+                "type": "string",
+                "enum": ["queue", "steer"],
+                "default": "queue",
+                "description": (
+                    "Queue a new turn, or request a peer message in the target's running turn. "
+                    "Idle or unsteerable targets queue it instead. Older hosts report delivery_degraded."
+                ),
             },
             "expect_reply": {
                 "type": "boolean",
@@ -86,8 +95,8 @@ SESSION_SEND_SCHEMA: dict = {
                 "type": "string",
                 "description": (
                     "Optional retry identity, 1-1024 characters. While retained, reuse the request_id, "
-                    "body, expect_reply and exact target_session_id from the first result. A retained "
-                    "accepted operation replays its outcome without another injection. A changed body "
+                    "body, expect_reply, delivery, and exact target_session_id from the first result. A retained "
+                    "accepted operation replays its outcome without another injection. A changed body or mode "
                     "or unrelated sender/target conflicts. State is process-local and bounded to 4096 "
                     "entries; completed entries are evictable under pressure. After eviction or restart, "
                     "check target history before resending. This is not an exactly-once guarantee. "

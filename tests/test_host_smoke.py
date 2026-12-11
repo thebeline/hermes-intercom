@@ -46,6 +46,9 @@ def _seed_disposable_home(home: Path, *, allow_injection: bool) -> tuple[str, st
   entries:
     hermes-intercom:
       allow_gateway_injection: {allow_str}
+      settings:
+        senders: {{allow: [desktop]}}
+        receivers: {{allow: [desktop]}}
 """,
         encoding="utf-8",
     )
@@ -192,6 +195,25 @@ def test_real_plugin_manager_and_registry_dispatch_positive_and_negative(
         assert len(injected_Payloads) == 1
         assert injected_Payloads[0]["session_key"] == f"agent:main:local:dm:{sid_b}"
         assert "elo z prawdziwego rejestru xD" in injected_Payloads[0]["content"]
+
+        steer_raw = registry.dispatch(
+            "session_send",
+            {"target": sid_b, "message": "steer requested", "delivery": "steer"},
+            session_id=sid_a,
+        )
+        assert isinstance(steer_raw, str)
+        steer_res = json.loads(steer_raw)
+        assert steer_res["status"] == "scheduled"
+        from inspect import signature
+        from hermes_cli.plugins_context import PluginContext
+
+        if "delivery" not in signature(PluginContext.inject_message).parameters:
+            assert steer_res["delivery_degraded"] == "host_has_no_steer"
+        else:
+            assert "delivery_degraded" not in steer_res
+        assert len(injected_Payloads) == 2
+        assert injected_Payloads[-1]["session_key"] == f"agent:main:local:dm:{sid_b}"
+        assert "steer requested" in injected_Payloads[-1]["content"]
     finally:
         mgr.unload()
         mgr.clear_gateway_message_injector(owner)
@@ -213,7 +235,7 @@ def test_real_plugin_manager_and_registry_dispatch_positive_and_negative(
         deny_res = json.loads(deny_raw)
         assert deny_res["ok"] is False
         assert deny_res["error"] == "injection_refused"
-        assert len(injected_Payloads) == 1  # unchanged
+        assert len(injected_Payloads) == 2  # unchanged
     finally:
         mgr_deny.unload()
         mgr_deny.clear_gateway_message_injector(owner)

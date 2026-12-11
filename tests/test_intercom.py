@@ -78,7 +78,9 @@ class RecordingContext:
     def __init__(self, home_path: Path, settings: dict[str, Any] | None = None, allow_inject: bool = True) -> None:
         self.plugin_id = "hermes-intercom"
         self.home_path = home_path
-        self._settings = dict(settings or {})
+        self._settings = {
+            "senders": {"allow": ["*"]}, "receivers": {"allow": ["*"]}, **(settings or {}),
+        }
         self._allow_inject = allow_inject
         self.tools: dict[str, dict[str, Any]] = {}
         self.hooks: dict[str, list[Any]] = {}

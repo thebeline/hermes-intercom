@@ -1,12 +1,13 @@
 name: hermes-intercom
-version: 0.1.2
+version: 0.2.0
 description: >
   Cross-session discovery and messaging within one Hermes profile. Reads a
   schema-tolerant state.db and sends attributed messages exclusively through
   ctx.inject_message, with hop protection, bounded retry identities, duplicate
-  detection and rate limits. Refuses CLI/unknown sender surfaces and unverified
-  or dormant targets that the public API cannot reach. No private gateway
-  transport, automatic mounting, or Desktop DOM modifications.
+  detection and rate limits. Queues by default; steer is optional on capable hosts.
+  Refuses surfaces not explicitly allowed and unverified or dormant targets that
+  the public API cannot reach. No private gateway transport, automatic mounting,
+  or Desktop DOM modifications.
 author: GreQ, Hermes Agent
 license: MIT
 requires_hermes: ">=0.22.5"
@@ -16,7 +17,16 @@ provides_tools:
   - session_send
 provides_hooks:
   - pre_llm_call
+  - pre_api_request
 config_schema:
+  senders:
+    type: dict
+    default: {allow: [], deny: []}
+    description: "Sender surface allow/deny lists. Empty allow refuses all; deny takes precedence."
+  receivers:
+    type: dict
+    default: {allow: [], deny: []}
+    description: "Receiver source allow/deny lists. Empty allow refuses all; deny takes precedence."
   max_hops:
     type: int
     default: 3
